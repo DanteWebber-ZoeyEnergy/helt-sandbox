@@ -43,8 +43,12 @@ step2() {  # IoT thing + certificate + policy
     --private-key-outfile     "$CERTS/sandbox.private.key" \
     --query certificateArn --output text > "$CERTS/cert.arn"
   echo "cert ARN: $(cat "$CERTS/cert.arn")"
+  # Confined to SANDBOX-* client ids and topics: since 2026-10-16 (firmware
+  # U5) a certificate that may publish anywhere could command a real pack's
+  # cmd topic. ACCOUNT is filled in here, as the firmware runbook does.
+  sed "s/ACCOUNT/$ACCOUNT/g" sandbox_iot_policy.json > /tmp/sandbox_iot_policy.json
   aws iot create-policy --policy-name "$IOT_POLICY" \
-    --policy-document file://sandbox_iot_policy.json --region "$REGION" >/dev/null \
+    --policy-document file:///tmp/sandbox_iot_policy.json --region "$REGION" >/dev/null \
     && echo "policy $IOT_POLICY created"
   aws iot attach-policy --policy-name "$IOT_POLICY" \
     --target "$(cat "$CERTS/cert.arn")" --region "$REGION" && echo "policy attached"

@@ -1,10 +1,13 @@
 {
   "Version": "2012-10-17",
   "Statement": [
-    { "Effect": "Allow", "Action": "iot:Connect",       "Resource": "*" },
-    { "Effect": "Allow", "Action": "iot:Publish",       "Resource": "*" },
-    { "Effect": "Allow", "Action": "iot:RetainPublish", "Resource": "*" },
-    { "Effect": "Allow", "Action": "iot:Receive",       "Resource": "*" },
-    { "Effect": "Allow", "Action": "iot:Subscribe",     "Resource": "*" }
+    { "Effect": "Allow", "Action": "iot:Connect",
+      "Resource": "arn:aws:iot:us-east-1:ACCOUNT:client/SANDBOX-*" },
+    { "Effect": "Allow", "Action": ["iot:Publish", "iot:RetainPublish"],
+      "Resource": "arn:aws:iot:us-east-1:ACCOUNT:topic/helt/pack/SANDBOX-*" },
+    { "Effect": "Allow", "Action": "iot:Subscribe",
+      "Resource": "arn:aws:iot:us-east-1:ACCOUNT:topicfilter/helt/pack/SANDBOX-*" },
+    { "Effect": "Allow", "Action": "iot:Receive",
+      "Resource": "arn:aws:iot:us-east-1:ACCOUNT:topic/helt/pack/SANDBOX-*" }
   ]
 }

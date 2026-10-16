@@ -225,6 +225,23 @@ are in `aws/config.env`, which is git-ignored):
   the type it already has in each bucket, and faults written to their own
   measurement `pack_fault` (tags `pack_id`, `src` bms/inv/dc, `code` "0x06";
   field `n=1u`; one point per fault at the sample's ts minus `age_s`).
+- **Cloud firmware updates (firmware U5, 2026-10-16; firmware repo
+  `cloud/aws/RUNBOOK.md` §11, `CLOUD_OTA_DESIGN.md` "U5 as built"):** Lambda
+  `helt-fw-sender` (arm64, 256 MB; source `cloud/aws/fw_sender/` in the
+  firmware repo, not here) with DynamoDB `helt_fw_updates`, IoT rule
+  `helt_fw_sender` (`helt/pack/+/status`, not `SANDBOX-`), EventBridge
+  `helt-fw-sender-sweep` (15 min), roles `helt-fw-sender` / `helt-fw-presign` /
+  `helt-cmd-admin`, bucket `helt-fw-releases` (versioning on). **The lock:**
+  only `helt-fw-sender` and `helt-cmd-admin` may publish on
+  `helt/pack/*/cmd`; group `Admin` has an explicit deny
+  (`helt-deny-cmd-publish`), so a hand publish goes through the admin role.
+  `sandbox-pack-policy` is **v3** (default): the sandbox certificate is
+  confined to `SANDBOX-*` client ids and topics (v1 / v2, kept, allowed `*`,
+  i.e. commanding real packs). `aws/setup.sh` step 2 renders `ACCOUNT` into
+  `sandbox_iot_policy.json`. Nothing here changed for it: the update state is
+  shown in the SI Mac client (0.40.0, Cloud Firmware Update window), not the
+  dashboard; the ingest rules and Lambdas are unchanged (they still see
+  `cmd` publishes and write nothing for them).
 - Things/certs are minted per pack at provisioning time (RUNBOOK §4). One so
   far: `HELT-0002` (2026-09-21), cert `9d3c67b8…303c`, bench pack.
 
@@ -709,6 +726,14 @@ fleet cards live. Per internal tab open 24/7 ~$2.4/month (~$2.1 is the 5-min
 `/packs`). Gotcha: an Events handler with a data source needs method
 shorthand (`{ request(ctx) {...} }`); `{request: fn}` fails live with
 HandlerExecutionError although `aws appsync evaluate-code` accepts only it.
+
+**Done (2026-10-16): cloud firmware updates, cloud side (firmware U5).**
+Resources and the lock as listed under "Production resources" (§4). Created
+with the user's go-ahead; the live checks: the sender lists HELT-0001..0003
+from their retained status, an `Admin` publish on `helt/pack/TEST-0000/cmd`
+is refused (`ForbiddenException`) and the same through `helt-cmd-admin`
+works. No dashboard, API, query or ingest Lambda change. The bench (release
+1.1.0 delivered to HELT-0003 on its next connect) is the firmware repo's.
 
 **Next for the real pack:** the firmware repo's open issue on the internal-RAM
 budget with Wi-Fi up (instrument the boot, trim the Wi-Fi buffer pools, LVGL
