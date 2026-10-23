@@ -163,7 +163,9 @@ def lambda_handler(event, context):
             if af: lines.append(f"pack_command_ack,{atags} {','.join(af)} {ts}")
         elif "online" in event:
             sf = [f"online={'true' if event['online'] else 'false'}"]
-            for k in ("fw_version","ip"):
+            # reset / hang: why this SI boot began, and what had stopped
+            # before a hang-watchdog reset (firmware WATCHDOG_DESIGN.md)
+            for k in ("fw_version","ip","reset","hang"):
                 if event.get(k): sf.append(f'{k}="{esc_fstr(str(event[k]))}"')
             for k in ("uptime_s","si_state"):
                 if k in event: sf.append(f"{k}={int(event[k])}u")
