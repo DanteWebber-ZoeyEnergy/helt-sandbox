@@ -58,6 +58,10 @@ UINT_FIELDS = (
     "net_acc_m", "net_src", "net_age_s",
     # per-cell block, every 5 min: cell1_mv .. cell14_mv
     *(f"cell{i}_mv" for i in range(1, 15)),
+    # output states + the FAULT / FAIL cause (firmware REMOTE_FAULT_DESIGN.md
+    # §2): 0/1 on every sample; the cause (CAN 0x040 code, 1 FAIL latch /
+    # 2 STATE block) only while FAULT / FAIL with the cause known
+    "ac_out_on", "dc_out_on", "bms_fault_code", "bms_fault_src",
 )
 FLOAT_FIELDS = (
     "pack_voltage_v", "current_a", "max_cell_temp_c",
@@ -85,6 +89,52 @@ def fault_source(code):
     if 0x40 <= code <= 0x5F: return "inv"
     if 0x60 <= code <= 0x7F: return "dc"
     return "other"
+
+# BMS diagnostic snapshot (firmware REMOTE_FAULT_DESIGN.md §3): a status
+# message {"bms_diag": {...}} -> one pack_bms_diag point. The four blocks are
+# filed as the pack sent them (lower-case hex, byte for byte) for the client's
+# decoder; nothing here decodes them. Every key is checked on its own: a bad
+# one is dropped with a WARN and the rest is still filed.
+DIAG_TRIGGERS = ("fault", "fail", "connect", "periodic", "cmd")
+DIAG_UINT_FIELDS = ("bms_state", "fault_code", "fault_src",
+                    *(f"s{i}" for i in range(1, 5)), *(f"v{i}" for i in range(1, 5)))
+DIAG_HEX_FIELDS = tuple(f"b{i}" for i in range(1, 5))
+DIAG_HEX = re.compile(r"(?:[0-9a-f]{2}){1,128}")   # fullmatch: 2-256 chars, even
+
+def json_uint(v):
+    """v if it is a JSON integer a uint field can hold (a bool is not one), else None."""
+    return v if type(v) is int and 0 <= v < 1 << 64 else None
+
+def bms_diag_line(pack_id, d, rx_ts):
+    """The pack_bms_diag line for one snapshot, or None (WARN logged)."""
+    if not isinstance(d, dict):
+        print(f"WARN: {pack_id}: bms_diag is not an object: {str(d)[:80]!r}")
+        return None
+    trigger = d.get("trigger")
+    if not isinstance(trigger, str) or trigger not in DIAG_TRIGGERS:
+        print(f"WARN: {pack_id}: bms_diag trigger {str(trigger)[:40]!r} filed as other")
+        trigger = "other"
+    fields, bad = [], []
+    for k in DIAG_UINT_FIELDS:
+        if k in d:
+            v = json_uint(d[k])
+            if v is None: bad.append(k)
+            else: fields.append(f"{k}={v}u")
+    for k in DIAG_HEX_FIELDS:
+        if k in d:
+            if isinstance(d[k], str) and DIAG_HEX.fullmatch(d[k]): fields.append(f'{k}="{d[k]}"')
+            else: bad.append(k)
+    if bad:
+        print(f"WARN: {pack_id}: bms_diag dropped malformed {', '.join(bad)}")
+    if not fields:
+        print(f"WARN: {pack_id}: bms_diag has no usable field: not filed")
+        return None
+    # the SI's time of the read once its clock is set, else ours
+    ts = json_uint(d.get("ts"))
+    if d.get("ts_synced") is not True or not ts:
+        ts = rx_ts
+    return (f"pack_bms_diag,pack_id={esc_tag(pack_id)},trigger={esc_tag(trigger)} "
+            f"{','.join(fields)} {ts}")
 
 def lambda_handler(event, context):
     topic = event.get("mqtt_topic", "")
@@ -170,6 +220,10 @@ def lambda_handler(event, context):
             for k in ("uptime_s","si_state"):
                 if k in event: sf.append(f"{k}={int(event[k])}u")
             lines.append(f"pack_status,{tags} {','.join(sf)} {ts}")
+        elif "bms_diag" in event:
+            line = bms_diag_line(pack_id, event["bms_diag"], ts)
+            if line:
+                lines.append(line)
 
     if lines:
         body = "\n".join(lines).encode()

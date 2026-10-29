@@ -119,6 +119,8 @@ the Lambda decides *what*):
    (this also tightens the current regex-only field validation: the field must
    additionally be a *known* field in the group map).
 6. `GET /packs/{id}/track` → requires `location`.
+   `GET /packs/{id}/faults` (L3) and `GET /packs/{id}/bms_diag` (the BMS
+   diagnostic snapshots, firmware `REMOTE_FAULT_DESIGN.md` §3) → require `ops`.
 7. Decisions are logged (§7).
 
 **401 vs 403:** missing/expired/invalid token → 401 (gateway emits this);
@@ -200,7 +202,9 @@ Net effect: ~5 InfluxDB queries/min per active pack view (~$0.036/hour,
   headers `Authorization,Content-Type`, max-age 3600.
 - Explicit routes, each with the JWT authorizer attached: `GET /packs`,
   `GET /packs/{pack_id}/latest`, `GET /packs/{pack_id}/histories`,
-  `GET /packs/{pack_id}/history`, `GET /packs/{pack_id}/track`.
+  `GET /packs/{pack_id}/history`, `GET /packs/{pack_id}/track`, and later
+  `GET /packs/{pack_id}/faults`, `GET /packs/{pack_id}/bms_diag` (`setup.sh`
+  step 8 holds the current list).
   The quick-create `$default` catch-all is **ApiGatewayManaged and cannot be
   deleted** (learned live, S1): it too gets the JWT authorizer, so unknown
   paths are 401 anonymously and 404 (in the Lambda) for authenticated

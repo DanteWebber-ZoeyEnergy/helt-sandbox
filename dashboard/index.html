@@ -482,6 +482,7 @@
       <div class="label">Net power</div>
       <div class="value"><span id="k_power">–</span><span class="unit">W</span></div>
       <div class="note" id="k_powerNote"></div>
+      <div class="note" id="k_outputs" hidden></div>
     </div>
     <div class="tile">
       <div class="label">State of health</div>
@@ -788,6 +789,7 @@ const FAULT_NAMES = {
   0x17: "Critical Cell Over-Voltage", 0x18: "Battery Thermal Runaway",
   0x19: "Subsystem Communication Failure", 0x1A: "System Short Circuit",
   0x1B: "Critical Measurement Failure", 0x1C: "Abnormal Operation",
+  0x1D: "Precharge Lockout", 0x1E: "Precharge Fault",
   0x20: "Inverter Fault", 0x21: "DC Board Fault",
   0x40: "Inverter: Battery Undervoltage", 0x41: "Inverter: Battery Overvoltage",
   0x42: "Inverter: Bus Undervoltage", 0x43: "Inverter: Bus Overvoltage",
@@ -807,6 +809,28 @@ const FAULT_NAMES = {
   0x6A: "DC Board: Input Over-Current", 0x6B: "DC Board: Battery Bus Voltage Error",
   0x6C: "DC Board: Battery Bus Over-Current",
 };
+const faultCodeHex = c => `0x${Number(c).toString(16).toUpperCase().padStart(2, "0")}`;
+const faultName = c => FAULT_NAMES[c] || `fault ${faultCodeHex(c)}`;
+// bms_fault_src: where the SI read the cause (REMOTE_FAULT_DESIGN.md §2)
+const FAULT_SRC = { 1: "from the BMS's FAIL latch", 2: "from the BMS's active fault" };
+// /latest keeps each field's last value for its whole window, so a field the
+// firmware sends along with the state (REMOTE_FAULT_DESIGN.md §2) is current
+// only when it came with the newest state reading: bms_fault_code rides only
+// the samples taken in FAULT / FAIL, and would outlive a recovery otherwise.
+function withState(t, tts, k) {
+  return t[k] != null && (!tts || tts[k] == null || tts.bms_state == null || tts[k] >= tts.bms_state);
+}
+// the FAULT / FAIL cause by name, "" when there is none to show
+function faultCause(t, tts) {
+  return (t.bms_state === 5 || t.bms_state === 6) && withState(t, tts, "bms_fault_code")
+    ? faultName(t.bms_fault_code) : "";
+}
+// "AC on · DC off" from the SI's resolved output states, "" without them
+function outputsText(t, tts) {
+  return [["AC", "ac_out_on"], ["DC", "dc_out_on"]]
+    .filter(([, k]) => withState(t, tts, k))
+    .map(([name, k]) => `${name} ${t[k] ? "on" : "off"}`).join(" · ");
+}
 const RANGES = ["15m", "1h", "6h", "24h", "7d"];
 const RANGE_S = { "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800 };
 let range = "1h";
@@ -1658,7 +1682,9 @@ const LATEST_WINDOW_S = 15 * 60;              // /latest's default lookback
 // the query Lambda's RANGES windows and AGG_FN (keep them equal)
 const RANGE_EVERY = { "15m": 0, "1h": 15, "6h": 120, "24h": 300, "7d": 1800 };
 const AGG_FN = { ac_surge_count: "sum", fault_count: "sum", ac_surge_max_w: "max",
-                 si_state: "last", bms_state: "last", net_src: "last" };
+                 ac_out_on: "max", dc_out_on: "max",
+                 si_state: "last", bms_state: "last", net_src: "last",
+                 bms_fault_code: "last", bms_fault_src: "last" };
 // a sample's fields as the API serves them: no ts / tag, no 0 GNSS
 // coordinate (the API drops those before any read: DROP_NULL_ISLAND)
 function sampleFields(s) {
@@ -2432,14 +2458,21 @@ function applyLatest(d) {
 
   latestT = t;
   const tts = d.telemetry_ts || null;     // per-field times (absent on an old Lambda)
+  const cause = faultCause(t, tts);
   $("sysState").textContent = t.bms_state != null && STATE_NAMES[t.bms_state]
-    ? ` · ${STATE_NAMES[t.bms_state]}` : "";
+    ? ` · ${STATE_NAMES[t.bms_state]}` + (cause ? ` (${cause})` : "") : "";
+  $("sysState").title = cause ? `${STATE_NAMES[t.bms_state]} cause: ${cause} ` +
+    `(code ${faultCodeHex(t.bms_fault_code)}` +
+    (FAULT_SRC[t.bms_fault_src] ? `, ${FAULT_SRC[t.bms_fault_src]})` : ")") : "";
 
   $("k_soc").textContent = fmt(t.soc_pct, 0);
   $("socMeter").style.width = `${Math.min(100, Math.max(0, t.soc_pct ?? 0))}%`;
   const { w: netW, avg } = netPower(t);
   $("k_power").textContent = fmt(netW, 0);
   $("k_powerNote").textContent = flowText(netW) + (avg ? " · 30 s avg" : "");
+  const outs = outputsText(t, tts);
+  $("k_outputs").textContent = outs ? `Outputs: ${outs}` : "";
+  $("k_outputs").hidden = !outs;          // packs without them keep the tile's height
   $("k_soh").textContent = fmt(t.soh_pct, 1);
   $("k_sohNote").textContent = t.max_cell_temp_c != null
     ? `max cell ${fmt(t.max_cell_temp_c, 1)} °C` : "";
@@ -2781,6 +2814,8 @@ function selectPack(pid) {
   faultCard.hidden = true;
   faultList.replaceChildren();
   $("sysState").textContent = "";
+  $("sysState").title = "";
+  $("k_outputs").hidden = true;
   trail.setLatLngs([]);
   trailGap.setLatLngs([]);
   packHit.setLatLngs([]);
@@ -3190,11 +3225,15 @@ function renderSlotStatus(s) {
   e.status.className = "status " + (online ? "online" : "offline");
   e.statusTxt.textContent = online ? "Online" : "Offline";
   const t = s.d?.telemetry || {};
-  const state = t.bms_state != null && STATE_NAMES[t.bms_state] ? STATE_NAMES[t.bms_state] + " · " : "";
-  // one line in every card, so the three stay aligned; the clock time hovers
+  const cause = faultCause(t, s.d?.telemetry_ts || null);
+  const state = t.bms_state != null && STATE_NAMES[t.bms_state]
+    ? STATE_NAMES[t.bms_state] + (cause ? ` (${cause})` : "") + " · " : "";
+  // one line in every card, so the three stay aligned; the clock time (and a
+  // fault cause the card is too narrow for) hovers
   const ago = agoText(Date.now() / 1000 - last);
   e.when.textContent = !last ? "" : `${state}${online ? "updated" : "last reading"} ${ago}`;
-  e.when.title = last ? `Last reading ${whenText(last)}` : "";
+  e.when.title = !last ? "" : `Last reading ${whenText(last)}` +
+    (cause ? ` · ${STATE_NAMES[t.bms_state]} cause: ${cause} (${faultCodeHex(t.bms_fault_code)})` : "");
 }
 
 function renderSlot(s) {
@@ -3230,8 +3269,11 @@ function renderSlot(s) {
   const W = v => `${fmt(v, 0)} W`;
   const parts = list => list.filter(([v]) => v != null).map(([v, txt]) => txt(v)).join(" · ");
   const add = (label, main, sub, onClick) => { if (main) rows.push({ label, main, sub, onClick }); };
-  add("Output", parts([[t.ac_output_avg_w ?? t.ac_output_w, v => `AC ${W(v)}`],
-                       [t.dc_output_avg_w ?? t.dc_output_w, v => `DC ${W(v)}`]]));
+  // the power, and under it whether each output is on (firmware §2 states)
+  const outW = parts([[t.ac_output_avg_w ?? t.ac_output_w, v => `AC ${W(v)}`],
+                      [t.dc_output_avg_w ?? t.dc_output_w, v => `DC ${W(v)}`]]);
+  const outs = outputsText(t, tts);
+  add("Output", outW || outs, outW ? outs : "");
   add("Input", parts([[t.ac_input_w, v => `AC ${W(v)}`], [t.solar_input_w, v => `Solar ${W(v)}`],
                       [t.dc_input_w, v => `DC ${W(v)}`]]));
   add("Battery", parts([[t.pack_voltage_v, v => `${fmt(v, 2)} V`], [t.current_a, v => `${fmt(v, 1)} A`]]));

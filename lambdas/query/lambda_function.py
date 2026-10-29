@@ -2,8 +2,8 @@
 sandbox-query -- read side of the sandbox. The dashboard calls THIS (never
 InfluxDB directly), so the InfluxDB token stays server-side.
 
-Fronted by an API Gateway HTTP API with a Cognito JWT authorizer on five
-explicit routes (API_SECURITY_SPEC.md S1) -- the gateway proves WHO the
+Fronted by an API Gateway HTTP API with a Cognito JWT authorizer on every
+explicit route (API_SECURITY_SPEC.md S1) -- the gateway proves WHO the
 caller is before this code runs; this Lambda decides WHAT they may see
 (spec S2) from the helt_entitlements DynamoDB table:
 
@@ -24,6 +24,11 @@ Routes (all require `Authorization: Bearer <access token>`):
            network positions (net) (requires the 'location' group)
     GET /packs/{pack_id}/faults?range=1h
         -> the pack's faults, newest first (requires the 'ops' group)
+    GET /packs/{pack_id}/bms_diag?range=24h|7d|30d   (default 7d)
+        -> { snapshots: [{t, trigger, bms_state, fault_code?, fault_src?,
+             blocks: [{blk, ver, status, hex}]}] } the BMS diagnostic
+           snapshots, newest first, at most 20 (requires the 'ops' group;
+           firmware REMOTE_FAULT_DESIGN.md §3)
 
 Cost rule (spec §5): the in-container cache stores the RAW InfluxDB read,
 keyed by pack/range only -- NEVER per user -- and entitlement filtering is
@@ -110,18 +115,23 @@ FIELD_GROUPS = {
                  "mppt_solar_temp_c", "mppt_ac_temp_c",
                  # per-cell block (2026-10-01), one sample per 5 min
                  *(f"cell{i}_mv" for i in range(1, 15)),
-                 *(f"cell_temp{i}_c" for i in range(1, 6))},
+                 *(f"cell_temp{i}_c" for i in range(1, 6)),
+                 # output states + FAULT / FAIL cause (firmware
+                 # REMOTE_FAULT_DESIGN.md §2, 2026-10-29)
+                 "ac_out_on", "dc_out_on", "bms_fault_code", "bms_fault_src"},
 }
 ALL_FIELDS = set().union(*FIELD_GROUPS.values())
 
 # How a field is downsampled for ranges beyond 15m (aggregateWindow). Counts
 # add up, a peak stays a peak, and a state or a source code is taken as it
 # stood at the end of the window -- a mean of any of those would be a value
-# the pack never reported. Everything else is a mean.
+# the pack never reported. Everything else is a mean. An output that was on at
+# any moment of a window reads on (max); a fault cause is a code (last).
 AGG_FN = {
     "ac_surge_count": "sum", "fault_count": "sum",
-    "ac_surge_max_w": "max",
+    "ac_surge_max_w": "max", "ac_out_on": "max", "dc_out_on": "max",
     "si_state": "last", "bms_state": "last", "net_src": "last",
+    "bms_fault_code": "last", "bms_fault_src": "last",
 }
 
 # A GNSS position of exactly 0,0 is a receiver without a fix that slipped
@@ -135,6 +145,18 @@ DROP_NULL_ISLAND = ('|> filter(fn:(r)=> not ((r._field=="lat" or r._field=="lon"
 # The faults route (pack_fault measurement, one point per fault) needs 'ops'.
 FAULTS_GROUP = "ops"
 FAULTS_LIMIT = 200
+
+# The bms_diag route (pack_bms_diag measurement, one point per BMS diagnostic
+# snapshot, firmware REMOTE_FAULT_DESIGN.md §3) needs 'ops'. Its own ranges:
+# a snapshot is an event (hourly at most while a FAULT / FAIL lasts), so the
+# question is "the last few", reaching back up to the bucket's 30 days.
+BMS_DIAG_GROUP = "ops"
+BMS_DIAG_RANGES = {"24h": "-24h", "7d": "-7d", "30d": "-30d"}
+BMS_DIAG_DEFAULT_RANGE = "7d"
+BMS_DIAG_LIMIT = 20
+BMS_DIAG_BLOCKS = (1, 2, 3, 4)       # 1 MEAS, 2 STATE, 3 BOOT, 4 SYS
+# a block as filed by the ingest Lambda: lower-case hex, whole bytes
+BMS_DIAG_HEX = re.compile(r"(?:[0-9a-f]{2}){1,128}")
 
 # Per-container response cache. InfluxDB bills per query execution ($0.012/100)
 # which dwarfs every other per-request cost, so N viewers polling the same pack
@@ -483,6 +505,62 @@ def faults_data(pack_id, rng):
     return out
 
 
+def bms_diag_data(pack_id, rng):
+    """The pack's BMS diagnostic snapshots in the range (a BMS_DIAG_RANGES
+    key), newest first, at most BMS_DIAG_LIMIT -- in ONE query. A snapshot is
+    one pack_bms_diag point, so pivoting its fields on _time gives one row per
+    snapshot (per trigger table); group() merges the trigger tables, and the
+    sort and the cut happen in InfluxDB, whatever the range holds."""
+    flux = (
+        f'from(bucket:"{bucket_for(pack_id)}")'
+        f'|> range(start:{BMS_DIAG_RANGES[rng]})'
+        f'|> filter(fn:(r)=> r._measurement=="pack_bms_diag" and r.pack_id=="{pack_id}")'
+        f'|> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")'
+        f'|> group()'
+        f'|> sort(columns:["_time"], desc:true)'
+        f'|> limit(n:{BMS_DIAG_LIMIT})'
+    )
+    out = [s for s in map(_diag_snapshot, influx_query(flux)) if s]
+    out.sort(key=lambda s: s["t"], reverse=True)
+    return out[:BMS_DIAG_LIMIT]
+
+
+def _uint_cell(v):
+    """A uint CSV cell -> int; None when empty or not a whole number >= 0."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
+def _diag_snapshot(r):
+    """One pivoted pack_bms_diag row -> the API's snapshot (REMOTE_FAULT_DESIGN.md
+    §3): fault_code / fault_src (and bms_state) only when stored; a block for
+    each of 1..4 the pack reported a status for, hex "" unless it sent one.
+    The hex goes out as stored -- never through _num(), which would read
+    "1234" as a number."""
+    t = _iso_to_epoch(r.get("_time", ""))
+    if not t:
+        return None
+    snap = {"t": t, "trigger": r.get("trigger") or "other"}
+    for k in ("bms_state", "fault_code", "fault_src"):
+        v = _uint_cell(r.get(k))
+        if v is not None:
+            snap[k] = v
+    blocks = []
+    for i in BMS_DIAG_BLOCKS:
+        status = _uint_cell(r.get(f"s{i}"))
+        if status is None:
+            continue
+        ver = _uint_cell(r.get(f"v{i}"))
+        hx = r.get(f"b{i}") or ""
+        blocks.append({"blk": i, "ver": ver if ver is not None else 0, "status": status,
+                       "hex": hx if BMS_DIAG_HEX.fullmatch(hx) else ""})
+    snap["blocks"] = blocks
+    return snap
+
+
 # ---- request handling: authorize, read through the cache, filter, audit ----
 
 def _handle(event, audit):
@@ -582,9 +660,22 @@ def _handle(event, audit):
             audit["decision"] = "allow"
             return reply(200, {"pack_id": pack_id, "range": rng, "faults": data})
 
+        if kind == "bms_diag":
+            if BMS_DIAG_GROUP not in groups:
+                return reply(403, {"error": "forbidden"})
+            # only a BMS_DIAG_RANGES key ever reaches the query; anything
+            # else is the default (the answer says which range it holds)
+            drng = q.get("range", BMS_DIAG_DEFAULT_RANGE)
+            if drng not in BMS_DIAG_RANGES:
+                drng = BMS_DIAG_DEFAULT_RANGE
+            data = cached(("bms_diag", pack_id, drng),
+                          lambda: bms_diag_data(pack_id, drng))
+            audit["decision"] = "allow"
+            return reply(200, {"pack_id": pack_id, "range": drng, "snapshots": data})
+
     audit["route"] = "unknown"
     return reply(404, {"error": "not found",
-                       "hint": "GET /packs | /packs/{id}/latest[?lookback=30d] | /packs/{id}/histories?range=1h | /packs/{id}/history?field=..&range=1h | /packs/{id}/track?range=1h | /packs/{id}/faults?range=1h"})
+                       "hint": "GET /packs | /packs/{id}/latest[?lookback=30d] | /packs/{id}/histories?range=1h | /packs/{id}/history?field=..&range=1h | /packs/{id}/track?range=1h | /packs/{id}/faults?range=1h | /packs/{id}/bms_diag?range=7d"})
 
 
 def lambda_handler(event, context):
