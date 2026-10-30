@@ -143,4 +143,4 @@ Telemetry is batched from the pack every **30 seconds** — that is the data's
 native cadence. Poll at 30 s; polling faster returns cached answers and may
 run into rate limits.
 
-Questions: dante@zoeyenergy.co.za
+Questions: dante@helt.co.za
