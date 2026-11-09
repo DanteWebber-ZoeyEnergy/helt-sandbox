@@ -40,6 +40,13 @@ WRITE_URL = (
     f"{INFLUXDB_URL}/api/v2/write"
     f"?org={INFLUXDB_ORG}&bucket={INFLUXDB_BUCKET}&precision=s"
 )
+# The state / output changes (pack_change) are dated to the millisecond: two
+# changes inside one second (an output on and off again) must not share a
+# point. Their own write, after the samples'.
+WRITE_URL_MS = (
+    f"{INFLUXDB_URL}/api/v2/write"
+    f"?org={INFLUXDB_ORG}&bucket={INFLUXDB_BUCKET}&precision=ms"
+)
 
 # Telemetry fields by line-protocol type. A key not listed here is dropped.
 # Adding a name is safe; moving a name to another list is NOT (its column's
@@ -62,6 +69,11 @@ UINT_FIELDS = (
     # §2): 0/1 on every sample; the cause (CAN 0x040 code, 1 FAIL latch /
     # 2 STATE block) only while FAULT / FAIL with the cause known
     "ac_out_on", "dc_out_on", "bms_fault_code", "bms_fault_src",
+    # lid sensor (firmware CLOUD_SYNC_DESIGN.md "Lid sensor"): 1 closed /
+    # 0 open once a signature is saved and the decision has settled; the
+    # distance from the signature, % of the closed tolerance (255 = 255 % or
+    # more). And the state / output changes a full log dropped.
+    "lid_closed", "lid_match_pct", "changes_lost",
 )
 FLOAT_FIELDS = (
     "pack_voltage_v", "current_a", "max_cell_temp_c",
@@ -78,7 +90,15 @@ FLOAT_FIELDS = (
 INT_FIELDS = (
     "power_w",            # firmware v1, signed
     "batt_power_avg_w",   # interval summary, + = charge
+    # lid sensor: the field on the MLX90393's axes, whole uT, signed
+    "lid_bx_ut", "lid_by_ut", "lid_bz_ut",
 )
+
+# State / output changes (firmware CLOUD_SYNC_DESIGN.md "State and output
+# changes"): a sample's "changes" are every change of these since the sample
+# before, as {field, value, age_ms}. Each becomes one pack_change point at
+# the sample's (anchored) ts minus its age, to the millisecond.
+CHANGE_FIELDS = ("si_state", "bms_state", "ac_out_on", "dc_out_on")
 
 def fault_source(code):
     """Which node a fault code belongs to (firmware error_manager.h): the
@@ -104,6 +124,39 @@ DIAG_HEX = re.compile(r"(?:[0-9a-f]{2}){1,128}")   # fullmatch: 2-256 chars, eve
 def json_uint(v):
     """v if it is a JSON integer a uint field can hold (a bool is not one), else None."""
     return v if type(v) is int and 0 <= v < 1 << 64 else None
+
+def change_entry(pack_id, c, ts):
+    """(t_ms, field, value) of one sample's change, or None (WARN logged)."""
+    if not isinstance(c, dict):
+        print(f"WARN: {pack_id}: malformed change entry {str(c)[:80]!r}")
+        return None
+    field, value, age = c.get("field"), json_uint(c.get("value")), json_uint(c.get("age_ms"))
+    if not isinstance(field, str) or field not in CHANGE_FIELDS or value is None \
+            or value > 0xFF or age is None:
+        print(f"WARN: {pack_id}: malformed change entry {str(c)[:80]!r}")
+        return None
+    t_ms = ts * 1000 - age
+    if t_ms <= 0:
+        print(f"WARN: {pack_id}: change before 1970 {str(c)[:80]!r}")
+        return None
+    return t_ms, field, value
+
+def influx_write(url, lines):
+    """POST lines; None when written, else the result to return (a 4xx: the
+    IoT Rule invokes us asynchronously, and Lambda's default retry would
+    replay the identical batch twice more to the same answer -- so it is
+    swallowed, the ERROR line the record). A 5xx is raised for the retry."""
+    body = "\n".join(lines).encode()
+    req = urllib.request.Request(url, data=body, method="POST",
+        headers={"Authorization": f"Token {INFLUXDB_TOKEN}", "Content-Type": "text/plain"})
+    try:
+        urllib.request.urlopen(req, timeout=10)
+    except urllib.error.HTTPError as e:
+        print(f"ERROR: InfluxDB {e.code}: {e.read().decode()[:300]}")
+        if e.code < 500:
+            return {"statusCode": 200, "body": f"influx {e.code}: {len(lines)} lines rejected"}
+        raise
+    return None
 
 def bms_diag_line(pack_id, d, rx_ts):
     """The pack_bms_diag line for one snapshot, or None (WARN logged)."""
@@ -145,8 +198,9 @@ def lambda_handler(event, context):
 
     pack_id, suffix = parts[2], parts[3]
     lines = []
+    change_lines = []          # pack_change, precision=ms: their own write
     # what this upload adds, exactly as written: pushed after the write
-    live = {"pack_id": pack_id, "samples": [], "faults": []}
+    live = {"pack_id": pack_id, "samples": [], "faults": [], "changes": []}
 
     if suffix == "telemetry" and event.get("schema") == "v1":
         samples = event.get("samples", [])
@@ -159,12 +213,15 @@ def lambda_handler(event, context):
         anchor = next((s for s in samples if s.get("ts_synced") and s.get("ts")), None)
         dropped = 0
         dropped_faults = 0
+        dropped_changes = 0
         for s in samples:
             ts = int(s.get("ts", 0))
             if ts <= 0:
                 if anchor is None or "seq" not in s:
                     dropped += 1
                     dropped_faults += len(s.get("faults") or [])
+                    ch = s.get("changes")
+                    dropped_changes += len(ch) if isinstance(ch, list) else 0
                     continue
                 ts = int(anchor["ts"]) - (int(anchor["seq"]) - int(s["seq"]))
             tags = f"pack_id={esc_tag(pack_id)},ts_synced={'true' if s.get('ts_synced') else 'false'}"
@@ -197,9 +254,25 @@ def lambda_handler(event, context):
                 lines.append(f"pack_fault,{ftags} n=1u {ts - age}")
                 live["faults"].append({"t": ts - age, "src": fault_source(code),
                                        "code": f"0x{code:02X}"})
+
+            # State / output changes since the sample before: one point each,
+            # to the ms, at the sample's (anchored) ts minus its age.
+            changes = s.get("changes")
+            if changes is not None and not isinstance(changes, list):
+                print(f"WARN: {pack_id}: changes is not a list: {str(changes)[:80]!r}")
+                changes = None
+            for c in changes or []:
+                ce = change_entry(pack_id, c, ts)
+                if ce is None:
+                    continue
+                t_ms, field, value = ce
+                change_lines.append(f"pack_change,pack_id={esc_tag(pack_id)},field={field} "
+                                    f"value={value}u {t_ms}")
+                live["changes"].append({"t": t_ms / 1000, "field": field, "value": value})
         if dropped:
             print(f"WARN: {pack_id}: dropped {dropped} unsynced samples "
-                  f"({dropped_faults} faults) (no synced anchor in batch)")
+                  f"({dropped_faults} faults, {dropped_changes} changes) "
+                  f"(no synced anchor in batch)")
 
     elif suffix == "status":
         tags = f"pack_id={esc_tag(pack_id)}"
@@ -225,24 +298,19 @@ def lambda_handler(event, context):
             if line:
                 lines.append(line)
 
-    if lines:
-        body = "\n".join(lines).encode()
-        req = urllib.request.Request(WRITE_URL, data=body, method="POST",
-            headers={"Authorization": f"Token {INFLUXDB_TOKEN}", "Content-Type": "text/plain"})
-        try:
-            urllib.request.urlopen(req, timeout=10)
-        except urllib.error.HTTPError as e:
-            print(f"ERROR: InfluxDB {e.code}: {e.read().decode()[:300]}")
-            if e.code < 500:
-                # A 4xx is a payload / schema / retention rejection. The IoT
-                # Rule invokes us asynchronously, and Lambda's default retry
-                # would replay the identical batch twice more to the same
-                # answer -- so swallow it; the ERROR line above is the record.
-                return {"statusCode": 200, "body": f"influx {e.code}: {len(lines)} lines rejected"}
-            raise
-        if live["samples"]:
-            publish_live(live)
-    return {"statusCode": 200, "body": f"{len(lines)} lines"}
+    # A 4xx is a payload / schema / retention rejection: swallowed, the ERROR
+    # line the record (influx_write), and the other write still goes -- the
+    # samples and their changes stand or fall on their own. A 5xx on either
+    # is raised and replays the whole upload: re-writing the same points is
+    # harmless. The live push carries what was written.
+    samples_rejected = influx_write(WRITE_URL, lines) if lines else None
+    changes_rejected = influx_write(WRITE_URL_MS, change_lines) if change_lines else None
+    if changes_rejected:
+        live["changes"] = []
+    if not samples_rejected and live["samples"]:
+        publish_live(live)
+    return samples_rejected or changes_rejected or \
+        {"statusCode": 200, "body": f"{len(lines) + len(change_lines)} lines"}
 
 
 # ---- live push (dashboard "H"): internal viewers get each upload in seconds --
