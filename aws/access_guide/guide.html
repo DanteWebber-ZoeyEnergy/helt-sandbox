@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HELT Telemetry API — Access Guide</title>
+<!-- Filled in by aws/customer_guide.py: the double-brace placeholders are
+     per-customer values. Edit the wording here; the field tables, pack lists
+     and examples are built in customer_guide.py (FIELDS, KINDS) from the
+     customer's live grants. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=League+Gothic&family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --blue: #333E48;        /* HELT Blue  — Pantone 432 C  */
+    --red: #C23C33;         /* HELT Red   — Pantone 180 C  */
+    --beige: #D8D2CB;       /* HELT Beige — Warm Gray 1C   */
+    --beige-50: #ECE9E5;    /* 50% tint */
+    --beige-80: #E0DBD5;    /* 80% tint */
+    --blue-70: #70787F;     /* 70% tint */
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    font-family: "Roboto", Arial, sans-serif;
+    font-size: 14px; line-height: 1.55;
+    color: var(--blue);
+    background: #fff;
+  }
+  .page { max-width: 800px; margin: 0 auto; padding: 40px 44px 56px; }
+
+  /* ---------- header ---------- */
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+  .logo svg { width: 150px; height: auto; display: block; }
+  .slogan { font-size: 12.5px; margin-top: 6px; color: var(--blue); }
+  .slogan .p { color: var(--red); font-weight: 700; }
+  .docmeta { text-align: right; font-size: 12px; color: var(--blue-70); }
+  h1 {
+    font-family: "League Gothic", "Arial Narrow", sans-serif;
+    font-weight: 400; text-transform: uppercase;
+    font-size: 44px; line-height: 1.05; letter-spacing: .5px;
+    margin-top: 30px;
+  }
+  .titlebar { height: 5px; background: var(--red); width: 88px; margin: 12px 0 6px; }
+  .subtitle { font-size: 15px; color: var(--blue-70); margin-bottom: 8px; }
+
+  /* ---------- sections ---------- */
+  section { margin-top: 34px; }
+  h2 {
+    font-family: "League Gothic", "Arial Narrow", sans-serif;
+    font-weight: 400; text-transform: uppercase;
+    font-size: 26px; letter-spacing: .5px;
+    padding-left: 12px; border-left: 5px solid var(--red);
+    margin-bottom: 12px;
+  }
+  h3 { font-size: 14.5px; font-weight: 700; margin: 18px 0 8px; }
+  p { margin: 8px 0; }
+  strong { font-weight: 700; }
+  a { color: var(--red); text-decoration: none; }
+
+  /* ---------- credentials callout ---------- */
+  .creds {
+    background: var(--beige-50);
+    border-left: 5px solid var(--red);
+    padding: 14px 18px; margin: 14px 0 6px;
+  }
+  .creds table { width: 100%; border-collapse: collapse; }
+  .creds td { padding: 5px 8px 5px 0; vertical-align: top; border: none; }
+  .creds td:first-child { font-weight: 700; width: 150px; white-space: nowrap; }
+  .creds code { background: #fff; }
+  .confidential { font-size: 12px; color: var(--blue-70); margin-top: 8px; }
+
+  /* ---------- tables ---------- */
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13.5px; }
+  th {
+    background: var(--blue); color: var(--beige);
+    font-weight: 700; text-align: left;
+    padding: 8px 10px; font-size: 12.5px;
+    text-transform: uppercase; letter-spacing: .4px;
+  }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--beige); vertical-align: top; }
+  tbody tr:nth-child(even) td { background: var(--beige-50); }
+  td:first-child code { white-space: nowrap; }
+
+  /* ---------- code ---------- */
+  code, pre {
+    font-family: "Roboto Mono", Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+  code { background: var(--beige-50); padding: 1px 5px; border-radius: 3px; }
+  pre {
+    background: var(--blue); color: var(--beige-50);
+    padding: 14px 16px; border-radius: 6px;
+    overflow-x: auto; line-height: 1.5; margin: 10px 0;
+  }
+  pre code { background: none; padding: 0; color: inherit; }
+  pre .c { color: var(--blue-70); }           /* comments */
+  pre .hl { color: #E2A9A4; }                 /* highlighted values (red 60% tint) */
+
+  /* ---------- footer ---------- */
+  footer {
+    margin-top: 48px; padding-top: 14px;
+    border-top: 3px solid var(--blue);
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 12.5px; color: var(--blue-70);
+  }
+
+  /* ---------- print (paged media) ---------- */
+  @page {
+    size: A4;
+    margin: 20mm 16mm 24mm;
+    @bottom-left {
+      content: "HELT · Telemetry API access guide · confidential";
+      font-family: "Roboto", sans-serif; font-size: 8.5px; color: #70787F;
+    }
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: "Roboto", sans-serif; font-size: 8.5px; color: #70787F;
+    }
+  }
+  @page :first { margin-top: 15mm; }
+  @media print {
+    .page { max-width: none; padding: 0; }
+    p, td { orphans: 3; widows: 3; }
+    section { break-inside: auto; }
+    pre, table, .creds { break-inside: avoid; }
+    pre.flow { break-inside: auto; }  /* page-tall block: flow, don't leave voids */
+    h2, h3 { break-after: avoid; }
+    footer { margin-top: 36px; }
+  }
+
+  /* ---------- per-kind availability columns (HELT / sandbox) ---------- */
+  th.k, td.k { text-align: center; width: 70px; white-space: nowrap; }
+  td.k.no { color: var(--blue-70); }
+  .note { font-size: 12.5px; color: var(--blue-70); }
+  .nw { white-space: nowrap; }
+  table.fields td:nth-child(2) { white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div>
+    <div class="logo" aria-label="HELT">
+      <!-- Official HELT logotype -->
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 413" role="img" aria-label="HELT logo">
+        <path fill="#333E48" d="M 60.20,76.70 C 60.20,76.70 84.46,52.34 84.46,52.34 84.46,52.34 150.83,52.26 150.83,52.26 150.83,52.26 151.89,164.07 151.89,164.07 151.89,164.07 294.05,164.02 294.05,164.02 294.05,164.02 294.00,52.00 294.00,52.00 294.00,52.00 360.96,52.00 360.96,52.00 360.96,52.00 385.98,77.00 385.98,77.00 385.98,77.00 385.94,349.94 385.94,349.94 385.94,349.94 343.94,349.94 343.94,349.94 343.94,349.94 279.97,380.00 279.97,380.00 279.97,380.00 285.00,283.02 285.00,283.02 285.00,283.02 310.01,250.00 310.01,250.00 310.01,250.00 310.00,223.99 310.00,223.99 310.00,223.99 306.00,224.00 306.00,224.00 306.00,224.00 222.52,248.00 222.52,248.00 222.52,248.00 138.03,224.00 138.03,224.00 138.03,224.00 135.00,224.00 135.00,224.00 135.00,224.00 135.00,249.98 135.00,249.98 135.00,249.98 159.99,282.01 159.99,282.01 159.99,282.01 165.98,380.01 165.98,380.01 165.98,380.01 101.94,349.94 101.94,349.94 101.94,349.94 60.00,350.00 60.00,350.00 60.00,350.00 60.01,77.00 60.01,77.00 60.01,77.00 60.20,76.70 60.20,76.70 Z M 429.00,77.09 C 429.00,77.09 454.00,52.09 454.00,52.09 454.00,52.09 716.88,52.00 716.88,52.00 716.88,52.00 717.00,113.88 717.00,113.88 717.00,113.88 519.94,114.06 519.94,114.06 519.94,114.06 520.00,166.03 520.00,166.03 520.00,166.03 668.81,165.00 668.81,165.00 668.81,165.00 668.82,227.82 668.82,227.82 668.82,227.82 520.98,227.98 520.98,227.98 520.98,227.98 520.98,287.98 520.98,287.98 520.98,287.98 716.94,287.97 716.94,287.97 716.94,287.97 717.04,328.00 717.04,328.00 717.04,328.00 696.00,349.00 696.00,349.00 696.00,349.00 452.02,348.99 452.02,348.99 452.02,348.99 429.00,326.00 429.00,326.00 429.00,326.00 429.00,77.09 429.00,77.09 Z M 760.03,52.00 C 760.03,52.00 851.94,52.00 851.94,52.00 851.94,52.00 852.09,285.87 852.04,285.87 852.00,285.87 977.94,286.00 977.94,286.00 977.94,286.00 977.94,349.94 977.94,349.94 977.94,349.94 783.00,349.91 783.00,349.91 783.00,349.91 759.91,326.91 759.91,326.91 759.91,326.91 760.03,52.00 760.03,52.00 Z M 895.06,51.97 C 895.06,51.97 1238.00,52.00 1238.00,52.00 1238.00,52.00 1237.97,115.00 1237.97,115.00 1237.97,115.00 1112.97,114.97 1112.97,114.97 1112.97,114.97 1113.00,326.00 1113.00,326.00 1113.00,326.00 1089.00,350.00 1089.00,350.00 1089.00,350.00 1020.98,350.02 1020.98,350.02 1020.98,350.02 1021.13,115.00 1021.13,115.00 1021.13,115.00 895.00,115.00 895.00,115.00 895.00,115.00 895.06,51.97 895.06,51.97 Z"/>
+      </svg>
+    </div>
+    <div class="slogan">The ultimate <span class="p">power</span> tool</div>
+  </div>
+  <div class="docmeta">
+    Telemetry API — customer access guide<br>
+    Issued {{ISSUED}} · {{VERSION}}
+  </div>
+</header>
+
+<h1>Telemetry API<br>Access Guide</h1>
+<div class="titlebar"></div>
+<p class="subtitle">Everything you need to connect to the HELT telemetry API and poll live data from your packs.</p>
+
+<section>
+  <h2>Your credentials</h2>
+  <div class="creds">
+    <table>
+      <tr><td>API base URL</td><td><code>{{API}}</code></td></tr>
+      <tr><td>Sign-in email</td><td><code>{{EMAIL}}</code></td></tr>
+      <tr><td>Password</td><td><code>{{PASSWORD}}</code></td></tr>
+      <tr><td>Client ID</td><td><code>{{CLIENT_ID}}</code></td></tr>
+      <tr><td>Your packs</td><td>{{PACKS_CREDS}}</td></tr>
+    </table>
+  </div>
+  <p class="confidential">Keep the password secret — treat this document as confidential. The client ID is public configuration, not a secret.</p>
+</section>
+
+<section>
+  <h2>Your packs</h2>
+  <table>
+    <thead><tr><th>Packs</th><th>What they are</th></tr></thead>
+    <tbody>
+{{PACK_ROWS}}
+    </tbody>
+  </table>
+  {{PACKS_NOTE}}
+</section>
+
+<section>
+  <h2>How authentication works</h2>
+  <p>Every API call needs an <strong>access token</strong> in the <code>Authorization</code> header. Tokens are fetched with your email and password and <strong>expire after 1 hour</strong> — your integration should fetch one, reuse it for ~55 minutes, then fetch a fresh one (one extra HTTPS call per hour). If a call ever returns <strong>401</strong>, fetch a fresh token and retry once.</p>
+
+  <h3>1 — Fetch a token</h3>
+<pre><code>curl -s https://cognito-idp.{{REGION}}.amazonaws.com/ \
+  -H 'Content-Type: application/x-amz-json-1.1' \
+  -H 'X-Amz-Target: AWSCognitoIdentityProviderService.InitiateAuth' \
+  -d '{"AuthFlow":"USER_PASSWORD_AUTH",
+       "ClientId":"{{CLIENT_ID}}",
+       "AuthParameters":{"USERNAME":"{{EMAIL}}",
+                         "PASSWORD":"{{PASSWORD}}"}}'</code></pre>
+  <p>The JSON response contains <code>AuthenticationResult.AccessToken</code> (and <code>ExpiresIn</code>, in seconds).</p>
+
+  <h3>2 — Call the API with it</h3>
+<pre><code>curl -s -H "Authorization: Bearer &lt;ACCESS_TOKEN&gt;" \
+  {{API}}/packs</code></pre>
+</section>
+
+<section>
+  <h2>Ready-to-run poller</h2>
+  <p>A complete 24/7 poller in Python (3.9+, standard library only) with automatic hourly token refresh. Paste, save, run. What it retrieves, every 30 seconds:</p>
+  <table>
+    <tbody>
+      <tr><td><code>/packs</code></td><td>your packs, each with its <code>online</code> flag and <code>last_seen</code> time</td></tr>
+      <tr><td><code>/latest</code> (per pack)</td><td>the newest value of every field the pack reports (listed under “Your data fields”)</td></tr>
+    </tbody>
+  </table>
+  <p>The example prints two of the retrieved values — state of charge and battery power (<strong>+</strong> charging, <strong>−</strong> discharging) — but each response already contains every field the pack reports in <code>latest["telemetry"]</code>, ready to store, chart or alert on.</p>
+<pre class="flow"><code>import json, time, urllib.request
+
+REGION    = "{{REGION}}"
+CLIENT_ID = "{{CLIENT_ID}}"
+EMAIL     = "{{EMAIL}}"
+PASSWORD  = "{{PASSWORD}}"
+API       = "{{API}}"
+
+_tok = {"v": None, "exp": 0}
+
+def token():
+    <span class="c">"""Cached access token, refreshed 5 min before the 1 h expiry."""</span>
+    if time.time() &lt; _tok["exp"] - 300:
+        return _tok["v"]
+    req = urllib.request.Request(
+        f"https://cognito-idp.{REGION}.amazonaws.com/",
+        data=json.dumps({
+            "AuthFlow": "USER_PASSWORD_AUTH", "ClientId": CLIENT_ID,
+            "AuthParameters": {"USERNAME": EMAIL, "PASSWORD": PASSWORD},
+        }).encode(),
+        headers={"Content-Type": "application/x-amz-json-1.1",
+                 "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"})
+    with urllib.request.urlopen(req) as r:
+        a = json.load(r)["AuthenticationResult"]
+    _tok.update(v=a["AccessToken"], exp=time.time() + a["ExpiresIn"])
+    return _tok["v"]
+
+def get(path):
+    req = urllib.request.Request(
+        API + path, headers={"Authorization": f"Bearer {token()}"})
+    with urllib.request.urlopen(req) as r:
+        return json.load(r)
+
+{{POWER_FN}}
+while True:
+    for pack in get("/packs")["packs"]:
+        latest = get(f"/packs/{pack['pack_id']}/latest")
+        t = latest["telemetry"]
+        print(pack["pack_id"],
+              f"SoC {t.get('soc_pct')} %",
+              f"power {battery_power(t)} W")
+    time.sleep(30)   <span class="c"># data updates every 30 s; polling faster</span>
+                     <span class="c"># only re-reads a cached answer</span></code></pre>
+</section>
+
+<section>
+  <h2>Fetching history</h2>
+  <p>Every field you can read live is also available as a time series. The recommended endpoint is <code>/histories</code> — one call returns the history of <strong>all</strong> your fields for one pack:</p>
+<pre><code>API="{{API}}"
+curl -s -H "Authorization: Bearer &lt;ACCESS_TOKEN&gt;" \
+  "$API/packs/{{EXAMPLE_PACK}}/histories?range=24h"</code></pre>
+  <p>The response is one array of <code>{t, v}</code> points per field (<code>t</code> = epoch seconds UTC):</p>
+<pre><code>{{HISTORY_EXAMPLE}}</code></pre>
+  <p>Single fields come from <code>/history?field=soc_pct&amp;range=24h</code>, and the position trail from <code>/track?range=24h</code>. Three things to know:</p>
+  <table>
+    <tbody>
+      <tr><td><strong>7-day window</strong></td><td>The longest <code>range</code> is <code>7d</code> — the API is a live feed with a week of lookback, <em>not</em> a permanent archive. If you need long-term records, poll and store on your side (that is what the poller above is for).</td></tr>
+      <tr><td><strong>Range fallback</strong></td><td>An unrecognised <code>range</code> value does not error — it silently returns the default <code>1h</code> window. Stick to the five listed values.</td></tr>
+      <tr><td><strong>Field start dates</strong></td><td>{{START_DATES}}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Fetch everything in one go</h2>
+  <p>A standalone one-shot script that downloads <strong>all of your data for all of your packs</strong>. For each pack it retrieves:</p>
+  <table>
+    <tbody>
+      <tr><td><code>/latest</code></td><td>the newest value of every field the pack reports</td></tr>
+      <tr><td><code>/histories?range=7d</code></td><td>seven days of history for every field (~200–400 points per field)</td></tr>
+      <tr><td><code>/track?range=7d</code></td><td>{{TRACK_DESC}}</td></tr>
+    </tbody>
+  </table>
+  <p>Each pack's data lands in its own file — <code>helt_{{FIRST_PACK}}_7d.json</code> … <code>helt_{{LAST_PACK}}_7d.json</code> — so one run captures a complete snapshot: current state, a week of telemetry, and a week of movement, for the whole fleet.</p>
+<pre class="flow"><code>import json, time, urllib.request
+
+REGION    = "{{REGION}}"
+CLIENT_ID = "{{CLIENT_ID}}"
+EMAIL     = "{{EMAIL}}"
+PASSWORD  = "{{PASSWORD}}"
+API       = "{{API}}"
+RANGE     = "7d"          <span class="c"># 15m, 1h, 6h, 24h or 7d</span>
+
+_tok = {"v": None, "exp": 0}
+
+def token():
+    <span class="c">"""Cached access token, refreshed 5 min before the 1 h expiry."""</span>
+    if time.time() &lt; _tok["exp"] - 300:
+        return _tok["v"]
+    req = urllib.request.Request(
+        f"https://cognito-idp.{REGION}.amazonaws.com/",
+        data=json.dumps({
+            "AuthFlow": "USER_PASSWORD_AUTH", "ClientId": CLIENT_ID,
+            "AuthParameters": {"USERNAME": EMAIL, "PASSWORD": PASSWORD},
+        }).encode(),
+        headers={"Content-Type": "application/x-amz-json-1.1",
+                 "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth"})
+    with urllib.request.urlopen(req) as r:
+        a = json.load(r)["AuthenticationResult"]
+    _tok.update(v=a["AccessToken"], exp=time.time() + a["ExpiresIn"])
+    return _tok["v"]
+
+def get(path):
+    req = urllib.request.Request(
+        API + path, headers={"Authorization": f"Bearer {token()}"})
+    with urllib.request.urlopen(req) as r:
+        return json.load(r)
+
+for pack in get("/packs")["packs"]:
+    pid = pack["pack_id"]
+    data = {
+        "pack":      pack,                                         <span class="c"># online, last_seen</span>
+        "latest":    get(f"/packs/{pid}/latest"),                  <span class="c"># newest values</span>
+        "histories": get(f"/packs/{pid}/histories?range={RANGE}"), <span class="c"># every field</span>
+        "track":     get(f"/packs/{pid}/track?range={RANGE}"),     <span class="c"># position trail</span>
+    }
+    fname = f"helt_{pid}_{RANGE}.json"
+    with open(fname, "w") as f:
+        json.dump(data, f, indent=2)
+    pts = sum(len(s) for s in data["histories"]["series"].values())
+    print(f"{pid}: wrote {fname} ({pts} history points)")</code></pre>
+</section>
+
+<section>
+  <h2>Endpoints</h2>
+  <p>All endpoints are <code>GET</code> and return JSON.</p>
+  <table>
+    <thead><tr><th>Endpoint</th><th>Returns</th></tr></thead>
+    <tbody>
+      <tr><td><code>/packs</code></td><td>your packs: <code>{packs:[{pack_id, online, last_seen}]}</code></td></tr>
+      <tr><td><code>/packs/{pack_id}/latest</code></td><td>newest value of every field</td></tr>
+      <tr><td><code>/packs/{pack_id}/histories?range=1h</code></td><td>history of all your fields in one call — <em>the recommended history endpoint</em></td></tr>
+      <tr><td><code>/packs/{pack_id}/history?field=soc_pct&amp;range=1h</code></td><td>one field's history</td></tr>
+      <tr><td><code>/packs/{pack_id}/track?range=1h</code></td><td>{{TRACK_SHORT}}</td></tr>
+    </tbody>
+  </table>
+  <p><code>range</code> is one of <code>15m, 1h, 6h, 24h, 7d</code> (longer ranges are downsampled server-side to ~200–400 points). All timestamps are <strong>epoch seconds, UTC</strong>.</p>
+  <p><code>/packs</code> lists the packs that have reported in the last 30 days; <code>online</code> means a reading in the last 6 minutes.</p>
+  <p><code>/latest</code> looks back 15 minutes — add <code>?lookback=24h</code>, <code>7d</code> or <code>30d</code> to reach further (a pack that is switched off, or its last GPS fix). It also returns <code>telemetry_ts</code>, the time each value was taken. Not every reading carries every field ({{PARTIAL_FIELDS}}), so compare it with <code>updated_ts</code> to tell a current value from an older one.</p>
+  <p>{{TRACK_ENDPOINT}}</p>
+</section>
+
+<section>
+  <h2>Your data fields</h2>
+  <p>{{FIELDS_INTRO}} A field missing from a response means the pack had no reading for it — {{ABSENT_EXAMPLES}} — never zero.</p>
+{{FIELD_TABLES}}
+  <h3>Example — <code>/packs/{{EXAMPLE_PACK}}/latest</code></h3>
+<pre><code>{{LATEST_EXAMPLE}}</code></pre>
+  {{LATEST_NOTE}}
+</section>
+
+<section>
+  <h2>Errors &amp; etiquette</h2>
+  <table>
+    <thead><tr><th>Code</th><th>Meaning</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><td><strong>401</strong></td><td>token missing / expired / invalid</td><td>fetch a fresh token, retry once</td></tr>
+      <tr><td><strong>403</strong></td><td>pack id not recognised for your account</td><td>check the pack id against your list</td></tr>
+      <tr><td><strong>404</strong></td><td>unknown endpoint</td><td>check the path against the endpoint table</td></tr>
+      <tr><td><strong>429 / 5xx</strong></td><td>throttled / transient</td><td>back off and retry (≥ 5 s)</td></tr>
+    </tbody>
+  </table>
+  <p>{{CADENCE}} Poll at <strong>30 s</strong>; polling faster returns cached answers and may run into rate limits.</p>
+</section>
+
+<footer>
+  <span>Questions? Contact your HELT representative.</span>
+  <span>HELT — The ultimate <span style="color:var(--red);font-weight:700">power</span> tool</span>
+</footer>
+
+</div>
+</body>
+</html>

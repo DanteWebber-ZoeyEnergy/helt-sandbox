@@ -174,11 +174,11 @@ DROPPED the old three — real firmware pointed at the sandbox would lose its
 power fields. The production `cloud/aws/lambda_function.py` in the firmware
 repo has **none** of this — the two copies deliberately diverge until the
 firmware serializer catches up. Firmware prerequisites for catch-up: BMS must
-expose SoH + cycle count over CAN (check `CAN_COMM.md`); GPS needs a source
-decision — the SI board has **no GNSS hardware** (options: GNSS module in a
-hardware rev, WiFi geolocation, or a provisioned static install location);
-and the SI must meter the four power ports individually to emit the port
-fields.
+expose SoH + cycle count over CAN (check `CAN_COMM.md`); GPS is **done** — a
+DFRobot TEL0157 GNSS module is fitted on the SI's I2C bus and firmware Phase
+G2 publishes `lat`/`lon` (float, 6 dp, WGS84) with every telemetry sample,
+omitting both keys when there is no satellite fix; and the SI must meter the
+four power ports individually to emit the port fields.
 
 `fake_pack.py` also simulates realistic behaviour instead of random values: a
 CHARGE/REST/DISCHARGE phase machine driving the four power ports (AC in +
@@ -753,9 +753,36 @@ cursor/mirroring endpoint, and a DynamoDB latest-state table were analysed
 `main/cloud_sync.c` (or `fake_pack.py` in sandbox) → the ingest Lambda's three
 type lists (`UINT_FIELDS` / `FLOAT_FIELDS` / `INT_FIELDS`, one file for both
 deployments since L3) → `cloud/influxdb_schema.md` → the query Lambda's
-`FIELD_GROUPS` (and `AGG_FN` if a mean is wrong for it) → the dashboard's
+`FIELD_GROUPS` (and `AGG_FN` if a mean is wrong for it -- the dashboard's
+`<live-merge>` keeps a copy of `AGG_FN` that must stay equal) → the dashboard's
 `FIELDS` / `MULTI` arrays. **And** any new or retyped field collides with the
 IOx locked schema in whichever bucket it lands.
+
+**Remote fault view (firmware `REMOTE_FAULT_DESIGN.md` §2-§3, 2026-10-29),
+cloud side built, NOT deployed:** every telemetry sample gains `ac_out_on`,
+`dc_out_on` (uint 0/1, the SI's resolved output states) and, only while the
+BMS is in FAULT (5) / FAIL (6) with the cause known, `bms_fault_code` (uint,
+the CAN 0x040 code) + `bms_fault_src` (uint, 1 FAIL latch / 2 STATE block).
+Chain: `UINT_FIELDS` (appended) → `cloud/influxdb_schema.md` → `ops` group →
+`AGG_FN` outputs `max`, cause `last` (and the dashboard copy) → the dashboard
+shows the cause by name next to the state and "AC on · DC off" (pack header +
+Net power tile, fleet card state line + Output row); it hides a cause or
+output state older than the newest `bms_state` reading, since `/latest` keeps
+a field's last value for its whole window. A **new measurement** comes from
+the `status` topic: a non-retained `{"bms_diag":{...}}` message (BMS
+diagnostic snapshot, on entering FAULT / FAIL, each MQTT connect while in one,
+hourly, and on the `bms_diag` command) → the ingest Lambda's `bms_diag_line()`
+→ `pack_bms_diag` (tags `pack_id`, `trigger` -- one of fault / fail / connect
+/ periodic / cmd, else `other`; uint `bms_state`, `fault_code`, `fault_src`,
+`s1..s4`, `v1..v4`; string `b1..b4`, lower-case hex, the four raw blocks;
+time = the SI's `ts` when `ts_synced`, else receive time) → the query
+Lambda's `GET /packs/{pack_id}/bms_diag?range=24h|7d|30d` (`ops`, default 7d,
+newest 20, one pivot query) → the SI Mac client's decoder (the dashboard does
+not show snapshots). The route needs its explicit API Gateway route
+(`setup.sh` step 8 lists it); every `status` message, `bms_diag` included,
+also reaches `helt-fw-sender` through rule `helt_fw_sender`: with no `ack` /
+`online` to apply, it only re-checks that pack's pending update, as its
+15-min sweep does.
 
 **Also outstanding:** InfluxDB retention policy on `helt_sandbox` (storage
 grows ~0.35 GB/mo); firmware catch-up prerequisites in §4; the two firmware-repo
